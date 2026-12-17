@@ -1,0 +1,9 @@
+*.xcodeproj/
+build/
+pack/
+artifacts/
+*.ipa
+*.mobileprovision
+*.p12
+Local.xcconfig
+__pycache__/

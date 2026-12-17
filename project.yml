@@ -1,0 +1,40 @@
+name: CastProbe
+options:
+  bundleIdPrefix: io.captainlabs
+  deploymentTarget:
+    iOS: '27.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    TARGETED_DEVICE_FAMILY: '1,2'
+    CODE_SIGN_STYLE: Manual
+    GENERATE_INFOPLIST_FILE: NO
+targets:
+  CastProbePhone:
+    type: application
+    platform: iOS
+    deploymentTarget: '18.0'
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.captainlabs.castprobe.phone
+        INFOPLIST_FILE: Config/Phone.plist
+  CastProbeCar:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.captainlabs.castprobe.car
+        INFOPLIST_FILE: Config/Car.plist
+        CODE_SIGN_ENTITLEMENTS: Config/Car.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: CARPLAY_VIDEO
+schemes:
+  CastProbePhone:
+    build:
+      targets:
+        CastProbePhone: all
+  CastProbeCar:
+    build:
+      targets:
+        CastProbeCar: all
