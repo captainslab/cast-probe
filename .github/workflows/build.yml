@@ -34,6 +34,10 @@ jobs:
             (cd "pack/$scheme" && zip -qry "../../artifacts/$scheme-UNSIGNED.ipa" Payload)
           done
           (cd artifacts && shasum -a 256 *.ipa > SHA256SUMS)
+      - name: Check exact iOS 27.4 runtime availability
+        timeout-minutes: 4
+        continue-on-error: true
+        run: python3 Tests/try_exact_runtime.py
       - name: Select simulator (iOS 27.4 and Duo preferred)
         id: simulator
         shell: bash
@@ -71,6 +75,10 @@ jobs:
           xcrun simctl launch "$SIMULATOR_ID" "$bundle" | tee artifacts/launch.txt
           sleep 3
           xcrun simctl io "$SIMULATOR_ID" screenshot artifacts/phone-library.png
+          if grep -q '"duo_available": true' artifacts/simulator-selection.json; then
+            xcrun simctl io "$SIMULATOR_ID" screenshot --display=1 artifacts/duo-outer-display.png || true
+            xcrun simctl io "$SIMULATOR_ID" screenshot --display=3 artifacts/duo-inner-display.png || true
+          fi
           xcrun simctl terminate "$SIMULATOR_ID" "$bundle"
           xcrun simctl launch "$SIMULATOR_ID" "$bundle" --playback-smoke
           sleep 22
