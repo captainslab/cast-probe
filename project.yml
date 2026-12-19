@@ -29,11 +29,26 @@ targets:
         INFOPLIST_FILE: Config/Car.plist
         CODE_SIGN_ENTITLEMENTS: Config/Car.entitlements
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: CARPLAY_VIDEO
+  CaptainCastUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: '18.0'
+    sources: [UITests]
+    dependencies:
+      - target: CastProbePhone
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.captainlabs.castprobe.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: CastProbePhone
 schemes:
   CastProbePhone:
     build:
       targets:
         CastProbePhone: all
+    test:
+      targets:
+        - CaptainCastUITests
   CastProbeCar:
     build:
       targets:

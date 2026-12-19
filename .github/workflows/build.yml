@@ -1,4 +1,4 @@
-name: Compile unsigned iOS diagnostic apps
+name: Captain Cast macOS build and test
 on:
   workflow_dispatch:
 permissions:
@@ -6,29 +6,97 @@ permissions:
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@v4
-      - name: Xcode and SDK
+      - name: Xcode and installed platforms
         run: |
-          xcodebuild -version
-          xcodebuild -showsdks
+          mkdir -p artifacts
+          xcodebuild -version | tee artifacts/xcode.txt
+          xcodebuild -showsdks | tee artifacts/sdks.txt
+          xcrun simctl list devices available -j > artifacts/simulators.json
       - name: Generate project
         run: |
-          brew install xcodegen
+          command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
-      - name: Build both targets without credentials
+      - name: Test media library
+        run: |
+          swiftc Sources/MediaLibrary.swift Tests/MediaLibraryTests.swift -o /tmp/cast-media-tests
+          /tmp/cast-media-tests | tee artifacts/media-tests.txt
+      - name: Compile both device targets
         run: |
           set -euo pipefail
           for scheme in CastProbePhone CastProbeCar; do
-            xcodebuild -project CastProbe.xcodeproj -scheme "$scheme" -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "build/$scheme" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+            xcodebuild -project CastProbe.xcodeproj -scheme "$scheme" -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "build/$scheme" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build > "artifacts/$scheme-build.log" 2>&1 || { tail -100 "artifacts/$scheme-build.log"; exit 1; }
+            grep 'BUILD SUCCEEDED' "artifacts/$scheme-build.log"
             mkdir -p "pack/$scheme/Payload" artifacts
             cp -R "build/$scheme/Build/Products/Release-iphoneos/$scheme.app" "pack/$scheme/Payload/"
             (cd "pack/$scheme" && zip -qry "../../artifacts/$scheme-UNSIGNED.ipa" Payload)
           done
-          shasum -a 256 artifacts/*.ipa > artifacts/SHA256SUMS
-      - uses: actions/upload-artifact@v4
+          (cd artifacts && shasum -a 256 *.ipa > SHA256SUMS)
+      - name: Check exact iOS 27.4 runtime availability
+        timeout-minutes: 4
+        continue-on-error: true
+        run: python3 Tests/try_exact_runtime.py
+      - name: Select simulator (iOS 27.4 and Duo preferred)
+        id: simulator
+        shell: bash
+        run: |
+          python3 Tests/select_simulator.py >> "$GITHUB_OUTPUT"
+          cat artifacts/simulator-selection.json
+      - name: Run native control UI tests and real YouTube touch test
+        id: ui
+        continue-on-error: true
+        shell: bash
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -euo pipefail
+          xcrun simctl boot "$SIMULATOR_ID" || true
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b
+          xcodebuild -project CastProbe.xcodeproj -scheme CastProbePhone -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath build/simulator -parallel-testing-enabled NO -resultBundlePath artifacts/UITests.xcresult CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO test > artifacts/ui-tests.log 2>&1 || { tail -120 artifacts/ui-tests.log; exit 1; }
+          tail -40 artifacts/ui-tests.log
+      - name: Launch phone build and record playback and YouTube evidence
+        if: always() && steps.simulator.outcome == 'success'
+        shell: bash
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -euo pipefail
+          xcrun simctl boot "$SIMULATOR_ID" || true
+          xcrun simctl bootstatus "$SIMULATOR_ID" -b
+          app="build/simulator/Build/Products/Debug-iphonesimulator/CastProbePhone.app"
+          if [ ! -d "$app" ]; then
+            xcodebuild -project CastProbe.xcodeproj -scheme CastProbePhone -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath build/simulator CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build > artifacts/simulator-build.log 2>&1 || { tail -100 artifacts/simulator-build.log; exit 1; }
+          fi
+          xcrun simctl install "$SIMULATOR_ID" "$app"
+          bundle=io.captainlabs.castprobe.phone
+          xcrun simctl terminate "$SIMULATOR_ID" "$bundle" || true
+          xcrun simctl launch "$SIMULATOR_ID" "$bundle" | tee artifacts/launch.txt
+          sleep 3
+          xcrun simctl io "$SIMULATOR_ID" screenshot artifacts/phone-library.png
+          if grep -q '"duo_available": true' artifacts/simulator-selection.json; then
+            xcrun simctl io "$SIMULATOR_ID" screenshot --display=1 artifacts/duo-outer-display.png || true
+            xcrun simctl io "$SIMULATOR_ID" screenshot --display=3 artifacts/duo-inner-display.png || true
+          fi
+          xcrun simctl terminate "$SIMULATOR_ID" "$bundle"
+          xcrun simctl launch "$SIMULATOR_ID" "$bundle" --playback-smoke
+          sleep 22
+          container=$(xcrun simctl get_app_container "$SIMULATOR_ID" "$bundle" data)
+          if [ -f "$container/Documents/playback-smoke.json" ]; then cp "$container/Documents/playback-smoke.json" artifacts/; cat artifacts/playback-smoke.json; fi
+          xcrun simctl io "$SIMULATOR_ID" screenshot artifacts/phone-playback.png
+          xcrun simctl terminate "$SIMULATOR_ID" "$bundle"
+          if [ -f "$container/Documents/browser-smoke.json" ]; then cp "$container/Documents/browser-smoke.json" artifacts/youtube-ui-test.json; fi
+          xcrun simctl launch "$SIMULATOR_ID" "$bundle" --browser-smoke
+          sleep 35
+          if [ -f "$container/Documents/browser-smoke.json" ]; then cp "$container/Documents/browser-smoke.json" artifacts/browser-smoke.json; cat artifacts/browser-smoke.json; fi
+          xcrun simctl io "$SIMULATOR_ID" screenshot artifacts/phone-browser.png
+          xcrun simctl terminate "$SIMULATOR_ID" "$bundle" || true
+          xcrun simctl shutdown "$SIMULATOR_ID" || true
+      - name: Upload build evidence, unsigned IPAs and logs
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: unsigned-ipa-not-installable
+          name: captain-cast-build-evidence
           path: artifacts/
-          retention-days: 1
+          retention-days: 7
